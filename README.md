@@ -32,7 +32,11 @@ FinTrend es una plataforma basada en arquitectura de microservicios diseñada pa
 ---
 ## 🎥 Demo
 
-> **[[Video Demo](https://github.com/user-attachments/assets/f9564dd3-7fef-4be1-b530-1609c1469518)]**
+<div align="center">
+  <video src="https://github.com/user-attachments/assets/f9564dd3-7fef-4be1-b530-1609c1469518" width="100%" controls muted>
+    Tu navegador no soporta videos de HTML5.
+  </video>
+</div>
 
 <br />
 
