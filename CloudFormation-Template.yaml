@@ -1,0 +1,981 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Infraestructura FinTrend: Instancias de app con Docker Compose (5 microservicios),
+  base de datos privada (MySQL, PostgreSQL, MongoDB), ALB privado y API Gateway HTTP API.
+
+# ============================================
+# PARAMETROS
+# ============================================
+Parameters:
+  AMIId:
+    Type: AWS::EC2::Image::Id
+    Default: ami-014a5051e34d52b46
+    Description: AMI Ubuntu para las instancias EC2
+
+  InstanceType:
+    Type: String
+    Default: t3.medium
+    AllowedValues: [t2.micro, t3.micro, t3.small, t3.medium, t3.large]
+    Description: Tipo de instancia para las apps (se recomienda t3.medium por compilar varios MS)
+
+  DBInstanceType:
+    Type: String
+    Default: t3.medium
+    AllowedValues: [t2.micro, t3.micro, t3.small, t3.medium, t3.large]
+    Description: Tipo de instancia para la base de datos (se recomienda t3.medium para 3 BDs)
+
+  KeyName:
+    Type: AWS::EC2::KeyPair::KeyName
+    Default: vockey
+    Description: Par de claves para acceso SSH
+
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC existente donde se desplegara todo
+
+  SubnetA:
+    Type: AWS::EC2::Subnet::Id
+    Description: Subnet en AZ-a
+
+  SubnetB:
+    Type: AWS::EC2::Subnet::Id
+    Description: Subnet en AZ-b
+
+  # ---- Credenciales Bases de Datos ----
+  MySQLRootPassword:
+    Type: String
+    Default: "********"
+    NoEcho: true
+  MySQLDatabase:
+    Type: String
+    Default: "portafolio_db"
+
+  PostgresPassword:
+    Type: String
+    Default: "********"
+    NoEcho: true
+  PostgresDB:
+    Type: String
+    Default: "precios_db"
+
+  MongoUser:
+    Type: String
+    Default: "fintrend_mongo"
+  MongoPassword:
+    Type: String
+    Default: "********"
+    NoEcho: true
+  MongoDatabase:
+    Type: String
+    Default: "noticias_db"
+
+  # ---- API Keys ----
+  FinhubApiKey:
+    Type: String
+    Default: "YOUR_FINHUB_API_KEY"
+  NewsApiKey:
+    Type: String
+    Default: "YOUR_NEWS_API_KEY"
+  OpenRouterApiKey:
+    Type: String
+    Default: "YOUR_OPENROUTER_API_KEY"
+  GroqApiKey:
+    Type: String
+    Default: "YOUR_GROQ_API_KEY"
+  GroqModel:
+    Type: String
+    Default: "llama-3.1-8b-instant"
+
+  # ---- AWS Keys para MS5 ----
+  AwsAccessKeyId:
+    Type: String
+    Default: "YOUR_AWS_ACCESS_KEY"
+  AwsSecretAccessKey:
+    Type: String
+    Default: "YOUR_AWS_SECRET_KEY"
+    NoEcho: true
+  AwsRegionMs5:
+    Type: String
+    Default: "us-east-1"
+  AthenaDatabase:
+    Type: String
+    Default: "fintrend_athena"
+  AthenaOutputBucket:
+    Type: String
+    Default: "s3://fintrend-athena-results/"
+
+  RawDataBucketName:
+    Type: String
+    Default: "fintrend-raw-data"
+    Description: Nombre del bucket para almacenar los CSVs crudos
+
+  IngestaRepoUrl:
+    Type: String
+    Default: "https://github.com/your-github-username/MV-Ingesta.git"
+    Description: URL del repositorio de la MV Ingesta
+
+Resources:
+  # Perfil de Instancia para LabRole (AWS Academy)
+  LabInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - LabRole
+  # ============================================
+  # SECURITY GROUPS
+  # ============================================
+  ALBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: SG para el Application Load Balancer
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: fintrend-alb-sg
+
+  EC2SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: SG para instancias de app (SSH + puertos MS desde ALB)
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 5001
+          ToPort: 5005
+          SourceSecurityGroupId: !Ref ALBSecurityGroup
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: fintrend-ec2-sg
+
+  DBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: SG para Base de Datos (SSH + 3 BDs desde apps)
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 3306
+          ToPort: 3306
+          SourceSecurityGroupId: !Ref EC2SecurityGroup
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !Ref EC2SecurityGroup
+        - IpProtocol: tcp
+          FromPort: 27017
+          ToPort: 27017
+          SourceSecurityGroupId: !Ref EC2SecurityGroup
+        - IpProtocol: tcp
+          FromPort: 3306
+          ToPort: 3306
+          SourceSecurityGroupId: !Ref IngestaSecurityGroup
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !Ref IngestaSecurityGroup
+        - IpProtocol: tcp
+          FromPort: 27017
+          ToPort: 27017
+          SourceSecurityGroupId: !Ref IngestaSecurityGroup
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: fintrend-db-sg
+
+  # ============================================
+  # BASE DE DATOS PRIVADA (EC2 + Docker BDs)
+  # ============================================
+  DBInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AMIId
+      InstanceType: !Ref DBInstanceType
+      KeyName: !Ref KeyName
+      IamInstanceProfile: !Ref LabInstanceProfile
+      SubnetId: !Ref SubnetA
+      SecurityGroupIds:
+        - !Ref DBSecurityGroup
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            VolumeSize: 100
+            VolumeType: gp3
+      Tags:
+        - Key: Name
+          Value: FinTrend-BaseDeDatos-Privada
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          
+          # Detener y deshabilitar MySQL nativo si existe para liberar el puerto 3306
+          systemctl stop mysql || true
+          systemctl disable mysql || true
+          
+          apt-get update -y
+          if ! command -v docker &> /dev/null; then
+            curl -fsSL https://get.docker.com | sh
+          fi
+          systemctl start docker
+          systemctl enable docker
+          mkdir -p /opt/fintrend-db && cd /opt/fintrend-db
+          cat > .env <<EOF
+          MYSQL_ROOT_PASSWORD=${MySQLRootPassword}
+          MYSQL_DATABASE=${MySQLDatabase}
+          POSTGRES_PASSWORD=${PostgresPassword}
+          DB_NAME=${PostgresDB}
+          MONGO_USER=${MongoUser}
+          MONGO_PASSWORD=${MongoPassword}
+          MONGO_DATABASE=${MongoDatabase}
+          EOF
+          cat > docker-compose.yml <<'EOF'
+          version: '3.8'
+          networks:
+            db-net:
+              driver: bridge
+          volumes:
+            mysql_data:
+            postgres_data:
+            mongo_data:
+          services:
+            mysql-db:
+              image: mysql:8
+              container_name: findtrend-mysql
+              restart: always
+              environment:
+                MYSQL_ROOT_PASSWORD: ${!MYSQL_ROOT_PASSWORD}
+                MYSQL_DATABASE: ${!MYSQL_DATABASE}
+              ports:
+                - "3306:3306"
+              volumes:
+                - mysql_data:/var/lib/mysql
+              networks:
+                - db-net
+            postgres-db:
+              image: postgres:15
+              container_name: findtrend-postgres
+              restart: always
+              environment:
+                POSTGRES_PASSWORD: ${!POSTGRES_PASSWORD}
+                POSTGRES_DB: ${!DB_NAME}
+              ports:
+                - "5432:5432"
+              volumes:
+                - postgres_data:/var/lib/postgresql/data
+              networks:
+                - db-net
+            mongodb:
+              image: mongo:6
+              container_name: findtrend-mongo
+              restart: always
+              environment:
+                MONGO_INITDB_ROOT_USERNAME: ${!MONGO_USER}
+                MONGO_INITDB_ROOT_PASSWORD: ${!MONGO_PASSWORD}
+                MONGO_INITDB_DATABASE: ${!MONGO_DATABASE}
+              ports:
+                - "27017:27017"
+              volumes:
+                - mongo_data:/data/db
+              networks:
+                - db-net
+          EOF
+          docker compose up -d
+
+  # ============================================
+  # INSTANCIAS DE APP (x2) con Docker Compose
+  # ============================================
+  AppInstance1:
+    Type: AWS::EC2::Instance
+    DependsOn: DBInstance
+    Properties:
+      ImageId: !Ref AMIId
+      InstanceType: !Ref InstanceType
+      KeyName: !Ref KeyName
+      IamInstanceProfile: !Ref LabInstanceProfile
+      SubnetId: !Ref SubnetA
+      SecurityGroupIds:
+        - !Ref EC2SecurityGroup
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            VolumeSize: 30
+            VolumeType: gp3
+      Tags:
+        - Key: Name
+          Value: FinTrend-AppInstance-1
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -y
+          apt-get install -y git
+          if ! command -v docker &> /dev/null; then
+            curl -fsSL https://get.docker.com | sh
+          fi
+          systemctl start docker
+          systemctl enable docker
+          mkdir -p /opt/fintrend-app && cd /opt/fintrend-app
+          cat > .env <<EOF
+          DB_HOST_MYSQL=${DBInstance.PrivateIp}
+          MYSQL_DATABASE=${MySQLDatabase}
+          MYSQL_ROOT_PASSWORD=${MySQLRootPassword}
+          
+          DB_HOST_POSTGRES=${DBInstance.PrivateIp}
+          DB_NAME=${PostgresDB}
+          POSTGRES_PASSWORD=${PostgresPassword}
+          
+          DB_HOST_MONGO=${DBInstance.PrivateIp}
+          MONGO_DATABASE=${MongoDatabase}
+          MONGO_USER=${MongoUser}
+          MONGO_PASSWORD=${MongoPassword}
+          
+          FINHUB_API_KEY=${FinhubApiKey}
+          NEWS_API_KEY=${NewsApiKey}
+          OPENROUTER_API_KEY=${OpenRouterApiKey}
+          GROQ_API_KEY=${GroqApiKey}
+          GROQ_MODEL=${GroqModel}
+          
+          AWS_REGION=${AwsRegionMs5}
+          ATHENA_DATABASE=${AthenaDatabase}-catalog
+          ATHENA_OUTPUT_BUCKET=s3://${AthenaResultsBucket}/
+          EOF
+          cat > docker-compose.yml <<'EOF'
+          version: '3.8'
+          networks:
+            ms-net:
+              driver: bridge
+          services:
+            ms1-portafolio:
+              build:
+                context: https://github.com/your-github-username/MS1.git
+              container_name: ms1
+              restart: always
+              ports:
+                - "5001:5001"
+              environment:
+                - DB_HOST=${!DB_HOST_MYSQL}
+                - DB_PORT=3306
+                - DB_NAME=${!MYSQL_DATABASE}
+                - DB_USER=root
+                - DB_PASSWORD=${!MYSQL_ROOT_PASSWORD}
+              networks:
+                - ms-net
+            ms2-precios:
+              build:
+                context: https://github.com/your-github-username/MS2.git
+              container_name: ms2
+              restart: always
+              ports:
+                - "5002:5002"
+              environment:
+                - DB_HOST=${!DB_HOST_POSTGRES}
+                - DB_PORT=5432
+                - DB_NAME=${!DB_NAME}
+                - DB_USER=postgres
+                - DB_PASSWORD=${!POSTGRES_PASSWORD}
+                - MS1_URL=http://ms1:5001
+              depends_on:
+                - ms1
+              networks:
+                - ms-net
+            ms3-noticias:
+              build:
+                context: https://github.com/your-github-username/MS3.git
+              container_name: ms3
+              restart: always
+              ports:
+                - "5003:5003"
+              environment:
+                - DB_HOST=${!DB_HOST_MONGO}
+                - DB_PORT=27017
+                - "DB_NAME=${!MONGO_DATABASE}?authSource=admin"
+                - DB_USER=${!MONGO_USER}
+                - DB_PASSWORD=${!MONGO_PASSWORD}
+                - FINHUB_API_KEY=${!FINHUB_API_KEY}
+                - NEWS_API_KEY=${!NEWS_API_KEY}
+              networks:
+                - ms-net
+            ms4-senales:
+              build:
+                context: https://github.com/your-github-username/MS4.git
+              container_name: ms4
+              restart: always
+              ports:
+                - "5004:5004"
+              environment:
+                - MS2_URL=http://ms2:5002
+                - MS3_URL=http://ms3:5003
+                - OPENROUTER_API_KEY=${!OPENROUTER_API_KEY}
+                - GROQ_API_KEY=${!GROQ_API_KEY}
+                - GROQ_MODEL=${!GROQ_MODEL}
+              depends_on:
+                - ms2
+                - ms3
+              networks:
+                - ms-net
+            ms5-analitica:
+              build:
+                context: https://github.com/your-github-username/MS5.git
+              container_name: ms5
+              restart: always
+              ports:
+                - "5005:5005"
+              environment:
+                - AWS_REGION=${!AWS_REGION}
+                - ATHENA_DATABASE=${!ATHENA_DATABASE}
+                - ATHENA_OUTPUT_BUCKET=${!ATHENA_OUTPUT_BUCKET}
+              networks:
+                - ms-net
+          EOF
+          docker compose up -d --build
+
+  AppInstance2:
+    Type: AWS::EC2::Instance
+    DependsOn: DBInstance
+    Properties:
+      ImageId: !Ref AMIId
+      InstanceType: !Ref InstanceType
+      KeyName: !Ref KeyName
+      IamInstanceProfile: !Ref LabInstanceProfile
+      SubnetId: !Ref SubnetB
+      SecurityGroupIds:
+        - !Ref EC2SecurityGroup
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            VolumeSize: 30
+            VolumeType: gp3
+      Tags:
+        - Key: Name
+          Value: FinTrend-AppInstance-2
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -y
+          apt-get install -y git
+          if ! command -v docker &> /dev/null; then
+            curl -fsSL https://get.docker.com | sh
+          fi
+          systemctl start docker
+          systemctl enable docker
+          mkdir -p /opt/fintrend-app && cd /opt/fintrend-app
+          cat > .env <<EOF
+          DB_HOST_MYSQL=${DBInstance.PrivateIp}
+          MYSQL_DATABASE=${MySQLDatabase}
+          MYSQL_ROOT_PASSWORD=${MySQLRootPassword}
+          
+          DB_HOST_POSTGRES=${DBInstance.PrivateIp}
+          DB_NAME=${PostgresDB}
+          POSTGRES_PASSWORD=${PostgresPassword}
+          
+          DB_HOST_MONGO=${DBInstance.PrivateIp}
+          MONGO_DATABASE=${MongoDatabase}
+          MONGO_USER=${MongoUser}
+          MONGO_PASSWORD=${MongoPassword}
+          
+          FINHUB_API_KEY=${FinhubApiKey}
+          NEWS_API_KEY=${NewsApiKey}
+          OPENROUTER_API_KEY=${OpenRouterApiKey}
+          GROQ_API_KEY=${GroqApiKey}
+          GROQ_MODEL=${GroqModel}
+          
+          AWS_REGION=${AwsRegionMs5}
+          ATHENA_DATABASE=${AthenaDatabase}-catalog
+          ATHENA_OUTPUT_BUCKET=s3://${AthenaResultsBucket}/
+          EOF
+          cat > docker-compose.yml <<'EOF'
+          version: '3.8'
+          networks:
+            ms-net:
+              driver: bridge
+          services:
+            ms1-portafolio:
+              build:
+                context: https://github.com/your-github-username/MS1.git
+              container_name: ms1
+              restart: always
+              ports:
+                - "5001:5001"
+              environment:
+                - DB_HOST=${!DB_HOST_MYSQL}
+                - DB_PORT=3306
+                - DB_NAME=${!MYSQL_DATABASE}
+                - DB_USER=root
+                - DB_PASSWORD=${!MYSQL_ROOT_PASSWORD}
+              networks:
+                - ms-net
+            ms2-precios:
+              build:
+                context: https://github.com/your-github-username/MS2.git
+              container_name: ms2
+              restart: always
+              ports:
+                - "5002:5002"
+              environment:
+                - DB_HOST=${!DB_HOST_POSTGRES}
+                - DB_PORT=5432
+                - DB_NAME=${!DB_NAME}
+                - DB_USER=postgres
+                - DB_PASSWORD=${!POSTGRES_PASSWORD}
+                - MS1_URL=http://ms1:5001
+              depends_on:
+                - ms1
+              networks:
+                - ms-net
+            ms3-noticias:
+              build:
+                context: https://github.com/your-github-username/MS3.git
+              container_name: ms3
+              restart: always
+              ports:
+                - "5003:5003"
+              environment:
+                - DB_HOST=${!DB_HOST_MONGO}
+                - DB_PORT=27017
+                - "DB_NAME=${!MONGO_DATABASE}?authSource=admin"
+                - DB_USER=${!MONGO_USER}
+                - DB_PASSWORD=${!MONGO_PASSWORD}
+                - FINHUB_API_KEY=${!FINHUB_API_KEY}
+                - NEWS_API_KEY=${!NEWS_API_KEY}
+              networks:
+                - ms-net
+            ms4-senales:
+              build:
+                context: https://github.com/your-github-username/MS4.git
+              container_name: ms4
+              restart: always
+              ports:
+                - "5004:5004"
+              environment:
+                - MS2_URL=http://ms2:5002
+                - MS3_URL=http://ms3:5003
+                - OPENROUTER_API_KEY=${!OPENROUTER_API_KEY}
+                - GROQ_API_KEY=${!GROQ_API_KEY}
+                - GROQ_MODEL=${!GROQ_MODEL}
+              depends_on:
+                - ms2
+                - ms3
+              networks:
+                - ms-net
+            ms5-analitica:
+              build:
+                context: https://github.com/your-github-username/MS5.git
+              container_name: ms5
+              restart: always
+              ports:
+                - "5005:5005"
+              environment:
+                - AWS_REGION=${!AWS_REGION}
+                - ATHENA_DATABASE=${!ATHENA_DATABASE}
+                - ATHENA_OUTPUT_BUCKET=${!ATHENA_OUTPUT_BUCKET}
+              networks:
+                - ms-net
+          EOF
+          docker compose up -d --build
+
+  # ============================================
+  # APPLICATION LOAD BALANCER (interno/privado)
+  # ============================================
+  ALB:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: fintrend-alb
+      Scheme: internal
+      Type: application
+      Subnets:
+        - !Ref SubnetA
+        - !Ref SubnetB
+      SecurityGroups:
+        - !Ref ALBSecurityGroup
+      Tags:
+        - Key: Name
+          Value: fintrend-alb
+
+  ALBListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref ALB
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: fixed-response
+          FixedResponseConfig:
+            StatusCode: 404
+            ContentType: text/plain
+            MessageBody: "Ruta no encontrada en FinTrend"
+
+  # ---- Target Groups y Rules para cada MS ----
+  # MS1: Portafolio
+  TGPortafolio:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: fintrend-tg-ms1
+      Port: 5001
+      Protocol: HTTP
+      VpcId: !Ref VpcId
+      TargetType: instance
+      Targets:
+        - Id: !Ref AppInstance1
+          Port: 5001
+        - Id: !Ref AppInstance2
+          Port: 5001
+      Tags: [{ Key: Name, Value: fintrend-tg-ms1 }]
+  RulePortafolio:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref ALBListener
+      Priority: 10
+      Conditions:
+        - Field: path-pattern
+          Values: 
+            - "/api/portafolios*"
+            - "/api/favoritos*"
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref TGPortafolio
+
+  # MS2: Precios
+  TGPrecios:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: fintrend-tg-ms2
+      Port: 5002
+      Protocol: HTTP
+      VpcId: !Ref VpcId
+      TargetType: instance
+      Targets:
+        - Id: !Ref AppInstance1
+          Port: 5002
+        - Id: !Ref AppInstance2
+          Port: 5002
+      Tags: [{ Key: Name, Value: fintrend-tg-ms2 }]
+  RulePrecios:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref ALBListener
+      Priority: 20
+      Conditions:
+        - Field: path-pattern
+          Values: ["/api/precios*", "/api/simbolos*"]
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref TGPrecios
+
+  # MS3: Noticias
+  TGNoticias:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: fintrend-tg-ms3
+      Port: 5003
+      Protocol: HTTP
+      VpcId: !Ref VpcId
+      TargetType: instance
+      Targets:
+        - Id: !Ref AppInstance1
+          Port: 5003
+        - Id: !Ref AppInstance2
+          Port: 5003
+      Tags: [{ Key: Name, Value: fintrend-tg-ms3 }]
+  RuleNoticias:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref ALBListener
+      Priority: 30
+      Conditions:
+        - Field: path-pattern
+          Values: 
+            - "/api/noticias*"
+            - "/api/fuentes*"
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref TGNoticias
+
+  # MS4: Senales
+  TGSenales:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: fintrend-tg-ms4
+      Port: 5004
+      Protocol: HTTP
+      VpcId: !Ref VpcId
+      TargetType: instance
+      Targets:
+        - Id: !Ref AppInstance1
+          Port: 5004
+        - Id: !Ref AppInstance2
+          Port: 5004
+      Tags: [{ Key: Name, Value: fintrend-tg-ms4 }]
+  RuleSenales:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref ALBListener
+      Priority: 40
+      Conditions:
+        - Field: path-pattern
+          Values: 
+            - "/api/chat*"
+            - "/api/senales*"
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref TGSenales
+
+  # MS5: Analitica
+  TGAnalitica:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: fintrend-tg-ms5
+      Port: 5005
+      Protocol: HTTP
+      VpcId: !Ref VpcId
+      TargetType: instance
+      Targets:
+        - Id: !Ref AppInstance1
+          Port: 5005
+        - Id: !Ref AppInstance2
+          Port: 5005
+      HealthCheckPath: /health
+      Tags: [{ Key: Name, Value: fintrend-tg-ms5 }]
+
+  RuleAnalitica:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref ALBListener
+      Priority: 50
+      Conditions:
+        - Field: path-pattern
+          Values: ["/api/analitica*"]
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref TGAnalitica
+
+  # ============================================
+  # API GATEWAY HTTP API (v2) + VPC LINK
+  # ============================================
+  VPCLinkV2:
+    Type: AWS::ApiGatewayV2::VpcLink
+    Properties:
+      Name: fintrend-vpc-link
+      SubnetIds:
+        - !Ref SubnetA
+        - !Ref SubnetB
+      SecurityGroupIds:
+        - !Ref ALBSecurityGroup
+
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: fintrend-api
+      ProtocolType: HTTP
+      Description: HTTP API unificada para FinTrend
+      CorsConfiguration:
+        AllowOrigins:
+          - "*"
+        AllowMethods:
+          - "*"
+        AllowHeaders:
+          - "*"
+
+  HttpApiIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: HTTP_PROXY
+      IntegrationUri: !Ref ALBListener
+      IntegrationMethod: ANY
+      ConnectionType: VPC_LINK
+      ConnectionId: !Ref VPCLinkV2
+      PayloadFormatVersion: "1.0"
+
+  # ---- Ruta y Link para Analitica ----
+  AnaliticaRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "ANY /api/analitica/{proxy+}"
+      Target: !Sub "integrations/${HttpApiIntegration}"
+
+  # ============================================
+  # COMPONENTES DE INGESTA Y ANALITICA (S3 + Glue + VM)
+  # ============================================
+  
+  # ---- S3 Bucket para Datos Crudos ----
+  RawDataBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${RawDataBucketName}-${AWS::AccountId}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      Tags:
+        - Key: Name
+          Value: fintrend-raw-data
+
+  # ---- S3 Bucket para Resultados de Athena ----
+  AthenaResultsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "fintrend-athena-results-${AWS::AccountId}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      Tags:
+        - Key: Name
+          Value: fintrend-athena-results
+
+  # ---- Security Group para MV Ingesta ----
+  IngestaSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: SG para la MV de Ingesta (SSH + Salida)
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: 0.0.0.0/0
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: fintrend-ingesta-sg
+
+  # ---- MV INGESTA ----
+  IngestaInstance:
+    Type: AWS::EC2::Instance
+    DependsOn: DBInstance
+    Properties:
+      ImageId: !Ref AMIId
+      InstanceType: t3.small
+      KeyName: !Ref KeyName
+      IamInstanceProfile: !Ref LabInstanceProfile
+      SubnetId: !Ref SubnetA
+      SecurityGroupIds:
+        - !Ref IngestaSecurityGroup
+      Tags:
+        - Key: Name
+          Value: FinTrend-MV-Ingesta
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -y
+          apt-get install -y git
+          if ! command -v docker &> /dev/null; then
+            curl -fsSL https://get.docker.com | sh
+          fi
+          systemctl start docker
+          systemctl enable docker
+          mkdir -p /opt/fintrend-ingesta && cd /opt/fintrend-ingesta
+          git clone ${IngestaRepoUrl} .
+          cat > /opt/.env <<EOF
+          DB_HOST_MYSQL=${DBInstance.PrivateIp}
+          MYSQL_DATABASE=${MySQLDatabase}
+          MYSQL_ROOT_PASSWORD=${MySQLRootPassword}
+          
+          DB_HOST_POSTGRES=${DBInstance.PrivateIp}
+          DB_NAME=${PostgresDB}
+          POSTGRES_PASSWORD=${PostgresPassword}
+          
+          DB_HOST_MONGO=${DBInstance.PrivateIp}
+          MONGO_DATABASE=${MongoDatabase}
+          MONGO_USER=${MongoUser}
+          MONGO_PASSWORD=${MongoPassword}
+          
+          S3_RAW_BUCKET=${RawDataBucket}
+          ATHENA_OUTPUT_BUCKET=s3://${AthenaResultsBucket}/
+          AWS_REGION=${AWS::Region}
+          EOF
+          docker compose up -d --build
+
+  # ---- AWS GLUE ----
+  FinTrendGlueDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: !Sub "${AthenaDatabase}-catalog"
+        Description: Catalogo de datos de FinTrend
+
+  # ---- AWS Glue Crawler ----
+  GlueCrawler:
+    Type: AWS::Glue::Crawler
+    Properties:
+      Name: !Sub "fintrend-raw-crawler-${AWS::AccountId}"
+      Role: !Sub "arn:aws:iam::${AWS::AccountId}:role/LabRole"
+      DatabaseName: !Ref FinTrendGlueDatabase
+      Targets:
+        S3Targets:
+          - Path: !Sub "s3://${RawDataBucket}/"
+      SchemaChangePolicy:
+        UpdateBehavior: UPDATE_IN_DATABASE
+        DeleteBehavior: DEPRECATE_IN_DATABASE
+      Configuration: '{"Version": 1.0}'
+
+  HttpApiDefaultRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "$default"
+      Target: !Sub "integrations/${HttpApiIntegration}"
+
+  HttpApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: "$default"
+      AutoDeploy: true
+
+# ============================================
+# OUTPUTS
+# ============================================
+Outputs:
+  APIGatewayURL:
+    Description: URL base del API Gateway unificado
+    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+
+  DatabasePrivateIP:
+    Description: IP privada de la base de datos (para la conexion de MS)
+    Value: !GetAtt DBInstance.PrivateIp
+
+  DatabasePublicIP:
+    Description: IP publica de la base de datos (restringida por Security Group)
+    Value: !GetAtt DBInstance.PublicIp
+
+  AppInstance1PublicIP:
+    Description: IP publica de la instancia App 1
+    Value: !GetAtt AppInstance1.PublicIp
+
+  AppInstance2PublicIP:
+    Description: IP publica de la instancia App 2
+    Value: !GetAtt AppInstance2.PublicIp
