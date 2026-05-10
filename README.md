@@ -1,6 +1,6 @@
 <div align="center">
   <img src="assets/fintrendicon.svg" alt="FinTrend Icon" width="120" />
-  <h1></h1>
+  <h1>FinTrend AI</h1>
 </div>
 
 <br />
@@ -13,7 +13,12 @@
 ![Postgres](https://img.shields.io/badge/postgres-%23316192.svg?style=for-the-badge&logo=postgresql&logoColor=white)
 ![MongoDB](https://img.shields.io/badge/MongoDB-%234ea94b.svg?style=for-the-badge&logo=mongodb&logoColor=white)
 ![Docker](https://img.shields.io/badge/docker-%230db7ed.svg?style=for-the-badge&logo=docker&logoColor=white)
-![AWS](https://img.shields.io/badge/AWS-%23FF9900.svg?style=for-the-badge&logo=amazon-aws&logoColor=white)
+![AWS S3](https://img.shields.io/badge/AWS%20S3-%23232F3E.svg?style=for-the-badge&logo=amazonaws&logoColor=white)
+![AWS Glue](https://img.shields.io/badge/AWS%20Glue-%23232F3E.svg?style=for-the-badge&logo=amazonaws&logoColor=white)
+![AWS Athena](https://img.shields.io/badge/AWS%20Athena-%23232F3E.svg?style=for-the-badge&logo=amazonaws&logoColor=white)
+![OpenRouter](https://img.shields.io/badge/OpenRouter-%236566E5.svg?style=for-the-badge&logo=openrouter&logoColor=white)
+![Groq](https://img.shields.io/badge/Groq-%23F55036.svg?style=for-the-badge&logo=super-fast&logoColor=white)
+
 
 FinTrend es una plataforma basada en arquitectura de microservicios diseñada para la gestión de portafolios, análisis de mercado, historial de precios y orquestación de señales de inversión (trading insights) utilizando Inteligencia Artificial (LLMs). El proyecto utiliza un enfoque políglota, combinando diferentes lenguajes de programación y bases de datos especializadas para cada dominio.
 
@@ -90,7 +95,6 @@ Toda la infraestructura está containerizada con Docker y orquestada para despli
 
 ## 💻 Frontend
 
-* **Directorio:** `Frontend/`
 * **Tecnologías:** React 19, Vite, TypeScript, Tailwind CSS.
 * **Librerías Destacadas:** 
   - `Recharts` y `d3` para visualización de datos financieros.
